@@ -1,3 +1,193 @@
 \section{Kubernetes Deployment manifest}
 
-Trí viết nhé
+Sau khi hiện thực thành công REST API bằng Nodejs, ta sẽ tiến hành cấu hình các tài nguyên trên cluster Kubernetes (k8s). Ta sử dụng cluster k8s local trên 1 máy để test tạo các tài nguyên (minikube, k3s,...)
+
+Các tài nguyên được tạo bằng lệnh theo hướng declarative thay vì imperative, nhằm lưu lại file manifest config và theo dõi được sự thay đổi theo thời gian của các tài nguyên, đảm bảo tiêu chí IaC.
+
+\subsection{Namespace}
+
+Ta tạo một namespace để tách biệt (về mặt logical) cho ứng dụng cần triển khai trên cluster. Namespace của chúng ta tên \texttt{shipquote}, được tạo bằng lệnh:
+
+\begin{lstlisting}
+kubectl create namespace shipquote --dry-run=client -o yaml
+\end{lstlisting}
+
+Trong đó, flag \texttt{----dry--run} làm hệ thống chỉ chạy thử mà không thật sự tạo ra thay đổi, và flag \texttt{-o} xuất ra định dạng YAML cho config của namespace.
+
+Kết quả của lệnh xuất ra là YAML chứa config của namespace:
+
+\begin{lstlisting}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shipquote
+\end{lstlisting}
+
+Ta lưu config này vào file \texttt{manifests/namespace.yaml}, sau đó tạo tài nguyên bằng lệnh:
+
+\begin{lstlisting}
+kubectl apply -f manifest/namespace.yaml
+\end{lstlisting}
+
+\subsection{ConfigMap}
+
+ConfigMap được dùng để chứa các biến environment cho cluster, cho phép các pod, container truy cập vào khi được deploy trên cluster. Trong project này thì ta dùng ConfigMap để lưu các giá trị về giá tiền (\texttt{BASE\_FEE\_VND}, \texttt{PER\_KM\_VND}, \texttt{PER\_KG\_VND})
+
+\begin{lstlisting}
+kubectl create configmap shipquote-config --from-literal=BASE_FEE_VND=10000 --from-literal=PER_KM_VND=2000 --from-literal=PER_KG_VND=5000 --dry-run=client -o yaml -n shipquote
+\end{lstlisting}
+
+Flag \texttt{-n} mô tả namespace mà tài nguyên sẽ sử dụng, và flag \texttt{----from-literal} liệt kê các cặp key-value lưu trong ConfigMap. Kết quả là file YAML:
+
+\begin{lstlisting}
+apiVersion: v1
+data:
+  BASE_FEE_VND: "10000"
+  PER_KG_VND: "5000"
+  PER_KM_VND: "2000"
+kind: ConfigMap
+metadata:
+  name: shipquote-config
+  namespace: shipquote
+\end{lstlisting}
+
+Ta lưu config này vào file \texttt{manifests/configmap.yaml}, sau đó tạo tài nguyên bằng lệnh:
+
+\begin{lstlisting}
+kubectl apply -f manifest/configmap.yaml
+\end{lstlisting}
+
+\subsection{Deployment}
+
+Deployment chứa nhiều pod, có chức năng chính là đảm bảo số pod đang chạy phải bằng với số pod trong cấu hình. Hệ thống sẽ tự động tạo pod mới khi pod cũ die, và cũng có chức năng rolling update và rollback khi cần cập nhật phiên bản của pod.
+
+\begin{lstlisting}
+kubectl create deployment shipquote --image=image --replicas=3 --dry-run=client -o yaml -n shipquote
+\end{lstlisting}
+
+Sau khi chạy lệnh trên, ta được cấu hình YAML như dưới:
+
+\begin{lstlisting}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: shipquote
+  name: shipquote
+  namespace: shipquote
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: shipquote
+  template:
+    metadata:
+      labels:
+        app: shipquote
+    spec:
+      containers:
+      - image: image
+        name: image
+        resources: {}
+\end{lstlisting}
+
+Ta cần cập nhật một số thuộc tính của \texttt{spec.template.spec.containers[]} của cấu hình để thỏa mãn yêu cầu.
+
+\begin{itemize}
+    \item Thuộc tính \texttt{image}: Sẽ được thay thế bằng URI của image sau khi được đẩy lên AWS ECR
+    \item Thuộc tính \texttt{name}: Sửa thành \texttt{api}, không quan trọng
+    \item  Thuộc tính \texttt{resources}: Thêm giới hạn tài nguyên cho từng container, với CPU từ 100m-500m và RAM từ 128MiB đến 256MiB. Ở đây, 100m CPU có thể hiểu là ``one hundred millicpu'', với 1 CPU tương ứng với 1 logical hoặc physical CPU core.
+    \item  Thuộc tính \texttt{env}: Gán các giá trị biến enviroment, với các giá trị được lấy từ ConfigMap \texttt{shipquote-config} đã định nghĩa ở trên
+\end{itemize}
+
+Dưới đây là phiên bản manifest hoàn chỉnh của Deployment:
+
+\begin{lstlisting}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: shipquote
+  name: shipquote
+  namespace: shipquote
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: shipquote
+  template:
+    metadata:
+      labels:
+        app: shipquote
+    spec:
+      containers:
+        - image: 176741405782.dkr.ecr.ap-southeast-1.amazonaws.com/shipquote:latest
+          name: api
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          env:
+            - name: BASE_FEE_VND
+              valueFrom:
+                configMapKeyRef:
+                  name: shipquote-config
+                  key: BASE_FEE_VND
+            - name: PER_KM_VND
+              valueFrom:
+                configMapKeyRef:
+                  name: shipquote-config
+                  key: PER_KM_VND
+            - name: PER_KG_VND
+              valueFrom:
+                configMapKeyRef:
+                  name: shipquote-config
+                  key: PER_KG_VND
+\end{lstlisting}
+
+Ta lưu manifest thành file \texttt{manifests/deployment.yaml} và tạo resource:
+
+\begin{lstlisting}
+kubectl apply -f manifest/deployment.yaml
+\end{lstlisting}
+
+\subsection{Service}
+
+Mỗi pod có địa chỉ IP private không cố định, dễ thay đổi vì khi 1 pod crash và Deployment khởi tạo pod mới thay thế, nó sẽ được gán IP mới. Vì vậy, để cho phép giao tiếp giữa các pod, và giao tiếp từ bên ngoài cluster vào pod, ta cần Service.
+
+Cụ thể, trong phạm vi đề tài này, ta cần mở port cho phép request từ Internet truy cập vào REST API trong pod thuộc Deployment, nên ta cần Service loại NodePort.
+
+\begin{lstlisting}
+kubectl expose deployment shipquote --port=8080 --type=NodePort --dry-run=client -o yaml -n shipquote
+\end{lstlisting}
+
+Lệnh này không có lựa chọn chỉ định thuộc tính \texttt{nodePort}, vì thế ta cần sửa thủ công trước khi áp dụng manifest. Cụ thể, ta sửa thuộc tính \texttt{nodePort} thành 30001. Ở đây, 8080 là port mà container trên pod nhận kết nối, còn 30001 là port mà node chứa pod nhận request từ bên ngoài vào.
+
+\begin{lstlisting}
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: shipquote
+  name: shipquote
+  namespace: shipquote
+spec:
+  ports:
+    - port: 8080
+      protocol: TCP
+      targetPort: 8080
+      nodePort: 30001
+  selector:
+    app: shipquote
+  type: NodePort
+\end{lstlisting}
+
+Lưu manifest thành file \texttt{manifest/service.yaml} và khởi tạo bằng lệnh
+
+\begin{lstlisting}
+kubectl apply -f manifest/service.yaml
+\end{lstlisting}
+
