@@ -1,3 +1,130 @@
 \section{Triển khai hệ thống lên EKS}
 
-Trí viết nhé
+\subsection{Setup}
+
+Trước hết, ta cần tạo 1 tài khoản AWS. Trong phạm vi đề tài này, ta sử dụng free credit khi người dùng mới đăng kí sử dụng AWS (\$200 free credit).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/signup.png}
+    \caption{Giao diện đăng ký tài khoản AWS}
+    % \label{fig:enter-label}
+\end{figure}
+
+Để sử dụng Amazong EKS (Elastic Kubernetes Service), ta có 2 cách.
+
+\begin{enumerate}
+    \item Sử dụng giao diện GUI trên AWS console và cấu hình thủ công các thành phần cần thiết, gồm IAM (Identity and Access Management), VPC (Virtual Private Cloud) cho cluster, tạo cluster EKS, cấu hình thủ công worker node bằng EC2 hoặc Fargate
+    \item Sử dụng công cụ CLI \texttt{eksctl}, một công cụ tự động setup cluster EKS chính thức của AWS
+\end{enumerate}
+
+Trong đề tài này, ta sẽ dùng cách 2. Ta cần cài đặt AWS CLI và eksctl trên máy tính local bằng cách thực hiện theo hướng dẫn trên AWS docs.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{images/aws-login.png}
+    \caption{Authenticate tài khoản AWS qua CLI}
+    % \label{fig:enter-label}
+\end{figure}
+
+\subsection{Push image lên AWS ECR}
+
+Sau khi đăng nhập AWS CLI thành công, ta tiến hành bước tạo và đẩy image của backend lên Amazon ECR (Elastic Container Registry). ECR có vai trò tương tự như Docker Hub, là nơi để người dùng đăng tải và chia sẻ các image container. Ta sẽ dùng ECR vì nó tương thích với dịch vụ của AWS và cho phép cấu hình truy cập giới hạn cho đề tài.
+
+Đầu tiên, ta build image backend trên máy local bằng lệnh \texttt{docker build}.
+Sau đó ta tạo repository private trên trang ECR của AWS console. Tiến hành đăng nhập và xác thực thông tin tài khoản AWS cho docker theo như hướng dẫn trên web console
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{images/ecr-push.png}
+    \caption{Các bước xác thực và push image lên ECR}
+    % \label{fig:enter-label}
+\end{figure}
+
+Sau khi push thành công, image sẽ xuất hiện trên repo.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{images/ecr-repo.png}
+    \caption{Image trên repo ECR với tag latest}
+    % \label{fig:enter-label}
+\end{figure}
+
+Image đã sẵn sàng để được sử dụng trong EKS. Ta có thể copy URI của image từ console để dùng trong việc tạo container trong deployment.
+
+
+\subsection{Sử dụng CLI tool \texttt{eksctl}}
+
+Sức mạnh của  tool \texttt{eksctl} nằm ở việc tự động cấu hình và khởi tạo các tài nguyên cần thiết cho cluster EKS. Ta tạo cluster bằng lệnh:
+
+\begin{lstlisting}
+eksctl create cluster --name ht2-cluster --node-type t3.small --nodes 1
+\end{lstlisting}
+
+Lệnh chạy trong khoảng 15 phút.
+Lệnh trên sẽ tạo 1 cluster EKS với 1 worker node là 1 instance EC2 loại t3.small, với cấu hình 2 core CPU và 2 GB RAM \cite{ec2-instance}. Lý do ta chọn loại instance này là vì nó là loại phổ biến, nhỏ gọn và nằm trong giới hạn free tier \cite{ec2-free} để tiết kiệm chi phí cho project.
+Đối với demo cluster gồm 3 replica chạy backend Nodejs thì nó hoạt động tốt.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{images/eks-cluster.png}
+    \caption{Cluster tạo thành công}
+    % \label{fig:enter-label}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{images/ec2-instance.png}
+    \caption{EC2 instance thuộc cluster EKS}
+    % \label{fig:enter-label}
+\end{figure}
+
+Khi lệnh chạy hoàn tất và thiết lập thành công EKS cluster cùng EC2 worker node, thì eksctl cũng tự động thiết lập config của kubectl trên máy local để kết nối với control plane của EKS. Do đó, ta có thể chạy các lệnh \texttt{kubectl apply} để tạo các tài nguyên từ các file manifest đã định nghĩa tại section \ref{manifest-section}.
+
+\begin{itemize}
+    \item Sau khi demo xong, ta nên xóa cluster nhằm tiết kiệm, tránh lãng phí credit khi không sử dụng. Đối với hệ thống production thì cluster sẽ chạy thường xuyên.
+
+          \begin{lstlisting}
+eksctl delete cluster --name ht2-cluster
+\end{lstlisting}
+
+          Lệnh chạy trong khoảng 10 phút. Sau khi chạy xong, ta kiểm tra cluster và EC2 instance đã được xóa thành công trên AWS console.
+\end{itemize}
+
+
+
+
+
+\subsection{Cấu hình mạng và kiểm tra kết nối}
+
+Cluster của ta đã được khởi tạo và thiết lập thành công, cũng như đã triển khai hoàn tất các resource k8s cần thiết. Tuy nhiên, để request từ bên ngoài truy cập được vào backend nằm trong pod trên node, ta cần cấu hình security của EC2 instance.
+
+\begin{enumerate}
+    \item Chọn service EC2 trên AWS console, chọn instance của cluster và vào Security, chọn security group
+
+          \begin{figure}[H]
+              \centering
+              \includegraphics[width=\linewidth]{images/security-group.png}
+              \caption{Cài đặt security cho EC2 instance}
+              % \label{fig:enter-label}
+          \end{figure}
+
+    \item Thêm inbound rule cho port mà NodePort đã expose (30001 như đề cập trong section \ref{manifest-section}), chọn Custom TCP và source 0.0.0.0/0 để nhận request từ mọi IP ngoài internet.
+
+          \begin{figure}[H]
+              \centering
+              \includegraphics[width=\linewidth]{images/ec2-inbound.png}
+              \caption{Thêm rule cho inbound của security group}
+              % \label{fig:enter-label}
+          \end{figure}
+
+    \item Lấy public IP của instance, kết hợp với exposed port của Service để được socket gửi request đến được
+
+          \begin{figure}[H]
+              \centering
+              \includegraphics[width=\linewidth]{images/eks-http-request.png}
+              \caption{Gửi request thành công vào backend trong EKS}
+              % \label{fig:enter-label}
+          \end{figure}
+
+\end{enumerate}

@@ -1,4 +1,5 @@
 \section{Kubernetes Deployment manifest}
+\label{manifest-section}
 
 Sau khi hiện thực thành công REST API bằng Nodejs, ta sẽ tiến hành cấu hình các tài nguyên trên cluster Kubernetes (k8s). Ta sử dụng cluster k8s local trên 1 máy để test tạo các tài nguyên (minikube, k3s,...)
 
@@ -191,3 +192,4 @@ Lưu manifest thành file \texttt{manifest/service.yaml} và khởi tạo bằng
 kubectl apply -f manifest/service.yaml
 \end{lstlisting}
 
+Nếu sử dụng minikube thì ta có thể test kết nối bằng lệnh \texttt{minikube service shipquote -n shipquote ----url}, cho phép mở kết nối đến cluster localhost để tạo request local. Ví dụ \texttt{GET 127.0.0.1:39703/health/ready}
