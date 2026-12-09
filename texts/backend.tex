@@ -1,3 +1,418 @@
 \section{Backend REST API}
+\label{backend-section}
 
-Hiển viết nhé
+\subsection{Tổng quan}
+
+Để có một ứng dụng cho việc triển khai và quan sát trên Kubernetes, nhóm xây dựng \textbf{ShipQuote}, một REST API tính phí vận chuyển dựa trên khối lượng và quãng đường. Nghiệp vụ được giữ ở mức đơn giản để trọng tâm của đề tài nằm ở cách vận hành ứng dụng trên cluster.
+
+Ứng dụng được thiết kế theo hướng \textit{stateless}: mỗi request mang đủ dữ liệu để tính phí, ứng dụng không dùng database và không lưu báo giá hay session. Nhờ vậy các replica dùng cùng phiên bản và cùng cấu hình luôn trả cùng một kết quả nghiệp vụ, nên request được chuyển đến pod nào cũng được. Đây là điều kiện để có thể tăng giảm số pod, thay pod bị lỗi hoặc cập nhật phiên bản mà không phải di chuyển dữ liệu.
+
+Các công nghệ được sử dụng:
+
+\begin{itemize}
+    \item \textbf{Node.js 24 LTS}: môi trường chạy JavaScript phía server, xử lý request theo mô hình event loop. Công việc tính phí rất ngắn nên một event loop cho mỗi tiến trình là đủ; khi cần tăng năng lực xử lý thì tăng số replica.
+    \item \textbf{Express 5.3.0} \cite{express}: web framework gọn nhẹ để khai báo route và xử lý lỗi. Đây là dependency trực tiếp duy nhất, phiên bản được cố định trong \texttt{package.json} và \texttt{package-lock.json}.
+    \item \textbf{\texttt{node:test}} \cite{node-test}: test runner có sẵn trong Node.js, không cần cài thêm thư viện kiểm thử.
+    \item \textbf{Docker}: đóng gói ứng dụng thành image để chạy giống nhau trên máy local và trên EKS.
+\end{itemize}
+
+\subsection{Thiết kế API}
+
+\subsubsection{Công thức tính phí}
+
+Khối lượng tính phí được làm tròn lên theo kilogram, sau đó tổng phí được tính theo công thức:
+
+\begin{align*}
+    w_{kg} & = \left\lceil \frac{\texttt{weight\_grams}}{1000} \right\rceil                                                             \\
+    T      & = \texttt{BASE\_FEE\_VND} + \texttt{distance\_km} \times \texttt{PER\_KM\_VND} + w_{kg} \times \texttt{PER\_KG\_VND}
+\end{align*}
+
+Input gồm hai trường, đều phải là số nguyên: \texttt{weight\_grams} trong khoảng từ 1 đến 30000 và \texttt{distance\_km} trong khoảng từ 1 đến 1000. Tiền được biểu diễn bằng số nguyên VND để tránh sai số của số thực. Bảng giá chỉ mang tính minh họa.
+
+Ví dụ với bảng giá mặc định (10000, 2000, 5000), đơn hàng nặng 1500 g đi 12 km có khối lượng tính phí là 2 kg và tổng phí là $10000 + 12 \times 2000 + 2 \times 5000 = 44000$ VND.
+
+\subsubsection{Danh sách endpoint}
+
+\begin{table}[H]
+    \centering
+    \begin{tabularx}{\linewidth}{|l|l|X|}
+        \hline
+        \textbf{Method} & \textbf{Path}          & \textbf{Chức năng}                           \\
+        \hline
+        POST            & \texttt{/api/v1/quotes} & Tính phí vận chuyển                          \\
+        \hline
+        GET             & \texttt{/api/v1/rates}  & Trả về bảng giá đang áp dụng                 \\
+        \hline
+        GET             & \texttt{/api/v1/info}   & Trả về tên service, tên pod và phiên bản     \\
+        \hline
+        GET             & \texttt{/health/live}   & Kiểm tra ứng dụng còn hoạt động (liveness)   \\
+        \hline
+        GET             & \texttt{/health/ready}  & Kiểm tra ứng dụng sẵn sàng nhận request (readiness) \\
+        \hline
+    \end{tabularx}
+    \caption{Các endpoint của ShipQuote}
+    \label{tab:endpoints}
+\end{table}
+
+Request và response của endpoint tính phí:
+
+\begin{lstlisting}
+POST /api/v1/quotes
+Content-Type: application/json
+
+{"weight_grams": 1500, "distance_km": 12}
+\end{lstlisting}
+
+\begin{lstlisting}
+HTTP/1.1 200 OK
+
+{
+  "weight_grams": 1500,
+  "distance_km": 12,
+  "billable_weight_kg": 2,
+  "total_vnd": 44000,
+  "metadata": {"pod_name": "shipquote-demo", "app_version": "1.0.0"}
+}
+\end{lstlisting}
+
+Trường \texttt{metadata} cho biết pod và phiên bản nào đã xử lý request. Thông tin này giúp quan sát việc phân phối traffic giữa các replica và quá trình cập nhật phiên bản.
+
+\subsubsection{Xử lý lỗi}
+
+Mọi lỗi đều trả về cùng một định dạng JSON để client xử lý thống nhất:
+
+\begin{lstlisting}
+{"error": {"code": "VALIDATION_ERROR",
+           "message": "weight_grams must be between 1 and 30000"}}
+\end{lstlisting}
+
+\begin{table}[H]
+    \centering
+    \begin{tabularx}{\linewidth}{|l|c|X|}
+        \hline
+        \textbf{\texttt{error.code}}        & \textbf{Status} & \textbf{Trường hợp}                                \\
+        \hline
+        \texttt{UNSUPPORTED\_MEDIA\_TYPE}   & 415             & Content-Type, charset hoặc encoding không hỗ trợ   \\
+        \hline
+        \texttt{PAYLOAD\_TOO\_LARGE}        & 413             & Body lớn hơn 10 KB                                 \\
+        \hline
+        \texttt{INVALID\_JSON}              & 400             & Body rỗng hoặc sai cú pháp JSON                    \\
+        \hline
+        \texttt{BAD\_REQUEST}               & 400             & Request hỏng ở tầng HTTP theo cách khác            \\
+        \hline
+        \texttt{VALIDATION\_ERROR}          & 422             & Thiếu trường, sai kiểu hoặc ngoài khoảng cho phép  \\
+        \hline
+        \texttt{NOT\_FOUND}                 & 404             & Path hoặc method không tồn tại                     \\
+        \hline
+        \texttt{INTERNAL\_ERROR}            & 500             & Lỗi ngoài dự kiến, không trả chi tiết nội bộ       \\
+        \hline
+    \end{tabularx}
+    \caption{Mã lỗi của API}
+    \label{tab:errors}
+\end{table}
+
+Request tính phí được kiểm tra lần lượt theo các bước ở Hình \ref{fig:request-flow}. Bước nào không đạt thì trả lỗi ngay, không chạy các bước sau.
+
+\begin{figure}[H]
+    \centering
+    \begin{tikzpicture}[
+            box/.style={draw, rounded corners, align=center, minimum width=6cm, minimum height=0.75cm},
+            errbox/.style={draw, rounded corners, align=center, minimum width=3.6cm, minimum height=0.75cm, fill=red!8},
+            flow/.style={->, >=latex, thick}
+        ]
+        \node[box] (req) at (0,0) {\texttt{POST /api/v1/quotes}};
+        \node[box] (type) at (0,-1.4) {Kiểm tra Content-Type};
+        \node[box] (size) at (0,-2.8) {Đọc body (tối đa 10 KB)};
+        \node[box] (json) at (0,-4.2) {Parse JSON};
+        \node[box] (valid) at (0,-5.6) {Kiểm tra kiểu và khoảng giá trị};
+        \node[box, fill=green!10] (ok) at (0,-7.0) {Tính phí, trả về \texttt{200}};
+
+        \node[errbox] (e415) at (6.5,-1.4) {\texttt{415}};
+        \node[errbox] (e413) at (6.5,-2.8) {\texttt{413}};
+        \node[errbox] (e400) at (6.5,-4.2) {\texttt{400}};
+        \node[errbox] (e422) at (6.5,-5.6) {\texttt{422}};
+
+        \draw[flow] (req) -- (type);
+        \draw[flow] (type) -- (size);
+        \draw[flow] (size) -- (json);
+        \draw[flow] (json) -- (valid);
+        \draw[flow] (valid) -- (ok);
+        \draw[flow] (type) -- (e415);
+        \draw[flow] (size) -- (e413);
+        \draw[flow] (json) -- (e400);
+        \draw[flow] (valid) -- (e422);
+    \end{tikzpicture}
+    \caption{Luồng xử lý request tính phí}
+    \label{fig:request-flow}
+\end{figure}
+
+\subsection{Hiện thực}
+
+\subsubsection{Cấu trúc source code}
+
+\begin{lstlisting}
+.
+|-- src/
+|   |-- server.js     # startup, listener, shutdown
+|   |-- app.js        # routes, responses, error handling
+|   |-- pricing.js    # validation and fee calculation
+|   |-- config.js     # environment variables
+|   |-- health.js     # liveness, readiness, demo flags
+|   `-- logger.js     # JSON logger
+|-- test/             # unit tests and HTTP tests
+|-- scripts/smoke.sh  # check a running instance
+|-- package.json
+|-- package-lock.json
+|-- Dockerfile
+`-- .dockerignore
+\end{lstlisting}
+
+Mỗi module giữ một trách nhiệm. Hàm \texttt{createApp} trong \texttt{app.js} nhận cấu hình, trạng thái health, logger và phiên bản qua tham số, nên khi kiểm thử có thể tạo ứng dụng với cấu hình tùy ý và chạy trên một port tạm.
+
+\subsubsection{Validation và tính phí}
+
+Phần nghiệp vụ nằm trong \texttt{pricing.js} và không phụ thuộc vào HTTP. Mỗi trường được kiểm tra theo thứ tự: có tồn tại, đúng kiểu số nguyên, nằm trong khoảng cho phép:
+
+\begin{lstlisting}[language=Java]
+function readField(body, name) {
+  const value = body[name];
+  const { min, max } = LIMITS[name];
+  if (value === undefined) {
+    throw new ValidationError(`${name} is required`);
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new ValidationError(`${name} must be an integer`);
+  }
+  if (value < min || value > max) {
+    throw new ValidationError(
+      `${name} must be between ${min} and ${max}`);
+  }
+  return value;
+}
+\end{lstlisting}
+
+Ứng dụng không tự ép kiểu, vì vậy các giá trị như \verb|"1500"|, \verb|1500.5|, \verb|true| hay \verb|null| đều bị từ chối. \texttt{ValidationError} được middleware xử lý lỗi ở cuối chuỗi chuyển thành response \texttt{422}.
+
+\subsubsection{Cấu hình qua biến môi trường}
+
+Cấu hình được tách khỏi image và truyền vào qua biến môi trường. Nhờ đó có thể đổi bảng giá bằng ConfigMap (section \ref{manifest-section}) mà không cần build lại image.
+
+\begin{table}[H]
+    \centering
+    \begin{tabularx}{\linewidth}{|l|l|X|}
+        \hline
+        \textbf{Biến}           & \textbf{Mặc định} & \textbf{Ý nghĩa}                                  \\
+        \hline
+        \texttt{BASE\_FEE\_VND} & 10000             & Phí cơ bản                                        \\
+        \hline
+        \texttt{PER\_KM\_VND}   & 2000              & Phí cho mỗi km                                    \\
+        \hline
+        \texttt{PER\_KG\_VND}   & 5000              & Phí cho mỗi kg                                    \\
+        \hline
+        \texttt{POD\_NAME}      & \texttt{local}    & Tên pod, có thể truyền bằng Downward API          \\
+        \hline
+        \texttt{DEMO\_MODE}     & \texttt{false}    & Cho phép giả lập lỗi health check                 \\
+        \hline
+        \texttt{LOG\_LEVEL}     & \texttt{info}     & \texttt{debug}, \texttt{info}, \texttt{warn} hoặc \texttt{error} \\
+        \hline
+    \end{tabularx}
+    \caption{Biến môi trường của ứng dụng}
+    \label{tab:env}
+\end{table}
+
+Ứng dụng đọc và kiểm tra toàn bộ cấu hình trước khi mở port. Nếu có giá trị sai, tiến trình in tên biến ra stderr và thoát với mã 1, ví dụ khi đặt \texttt{PER\_KM\_VND=abc}:
+
+\begin{lstlisting}
+shipquote: invalid configuration: PER_KM_VND must be a non-negative integer, got "abc"
+\end{lstlisting}
+
+Cách này giúp lỗi cấu hình lộ ra ngay khi triển khai, thay vì để ứng dụng chạy và trả kết quả sai. Ngoài ra, bảng giá lớn đến mức tổng phí vượt quá \texttt{Number.MAX\_SAFE\_INTEGER} cũng bị từ chối. Sau khi đọc, cấu hình được đóng băng bằng \texttt{Object.freeze} nên không thể thay đổi trong lúc chạy.
+
+\subsubsection{Logging}
+
+Mỗi dòng log là một JSON object, giúp các công cụ thu thập log lọc và tìm kiếm theo từng trường. Log mức \texttt{warn} và \texttt{error} được ghi ra stderr, các mức còn lại ghi ra stdout, nên xem được trực tiếp bằng \texttt{docker logs} hoặc \texttt{kubectl logs}.
+
+\begin{lstlisting}
+{"time":"2026-12-09T03:30:05.394Z","level":"info","message":"request",
+ "method":"POST","path":"/api/v1/quotes","status":200,
+ "duration_ms":13.329333}
+\end{lstlisting}
+
+Request đến \texttt{/health/*} chỉ được log ở mức \texttt{debug}, vì các probe gọi liên tục sẽ làm loãng log.
+
+\subsubsection{Health checks và giả lập lỗi}
+
+Ứng dụng cung cấp hai endpoint để Kubernetes có thể cấu hình probe:
+
+\begin{itemize}
+    \item \textbf{Liveness} (\texttt{/health/live}): ứng dụng còn hoạt động hay không. Khi liveness probe thất bại liên tiếp, kubelet khởi động lại container.
+    \item \textbf{Readiness} (\texttt{/health/ready}): ứng dụng có sẵn sàng nhận request hay không. Khi readiness probe thất bại, pod tạm thời không được Service chuyển request mới đến.
+\end{itemize}
+
+Cả hai trả về \texttt{200} khi đạt và \texttt{503} khi không đạt. Readiness chỉ đạt sau khi server đã lắng nghe thành công và chuyển lại \texttt{503} khi ứng dụng bắt đầu tắt.
+
+Để demo được phản ứng của Kubernetes khi ứng dụng lỗi, chế độ \texttt{DEMO\_MODE=true} cho phép giả lập lỗi bằng cách tạo file trong container:
+
+\begin{table}[H]
+    \centering
+    \begin{tabular}{|l|c|c|}
+        \hline
+        \textbf{File cờ}                  & \textbf{Liveness} & \textbf{Readiness} \\
+        \hline
+        Không có                          & 200               & 200                \\
+        \hline
+        \texttt{/tmp/shipquote-unready}   & 200               & 503                \\
+        \hline
+        \texttt{/tmp/shipquote-unhealthy} & 503               & 503                \\
+        \hline
+    \end{tabular}
+    \caption{Ảnh hưởng của các file cờ khi bật demo mode}
+    \label{tab:flags}
+\end{table}
+
+Các file cờ được xóa khi ứng dụng khởi động, nên container sẽ trở lại bình thường sau khi bị restart. Khi \texttt{DEMO\_MODE=false}, các file này không có tác dụng. Ứng dụng không mở endpoint HTTP nào để điều khiển lỗi, tránh việc người ngoài có thể làm hỏng service.
+
+\subsubsection{Graceful shutdown}
+
+Khi xóa pod hoặc rolling update, Kubernetes gửi tín hiệu \texttt{SIGTERM} cho container. Nếu tiến trình tắt ngay, những request đang xử lý sẽ bị mất. Ứng dụng xử lý tín hiệu này như sau:
+
+\begin{lstlisting}[language=Java]
+const shutdown = (signal) => {
+  health.markNotReady();
+  server.close(() => logger.info('shipquote stopped'));
+  setTimeout(() => {
+    process.exitCode = 1;
+    server.closeAllConnections();
+  }, SHUTDOWN_TIMEOUT_MS).unref();
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+\end{lstlisting}
+
+Đoạn code trên đã được rút gọn. Readiness chuyển sang \texttt{503}, server ngừng nhận kết nối mới và chờ các request đang dở hoàn tất rồi thoát với mã 0. Nếu sau 25 giây vẫn còn kết nối, ứng dụng đóng cưỡng bức và thoát với mã 1. Mốc 25 giây được chọn nhỏ hơn \texttt{terminationGracePeriodSeconds} mặc định (30 giây), là thời gian Kubernetes chờ trước khi kill tiến trình.
+
+\subsection{Kiểm thử}
+
+Test được viết bằng \texttt{node:test} và chạy bằng lệnh \texttt{npm test}. Các HTTP test khởi động server thật trên một port tạm và gửi request vào đó.
+
+\begin{table}[H]
+    \centering
+    \begin{tabularx}{\linewidth}{|l|c|X|}
+        \hline
+        \textbf{File}             & \textbf{Số test} & \textbf{Nội dung}                                                  \\
+        \hline
+        \texttt{pricing.test.js} & 6                & Công thức tính phí, làm tròn khối lượng, giá trị biên, input sai   \\
+        \hline
+        \texttt{config.test.js}  & 7                & Giá trị mặc định, đọc biến môi trường, cấu hình sai                \\
+        \hline
+        \texttt{health.test.js}  & 7                & Liveness, readiness, file cờ, demo mode                            \\
+        \hline
+        \texttt{api.test.js}     & 14               & Các endpoint, mã lỗi, 300 request tính phí đồng thời               \\
+        \hline
+    \end{tabularx}
+    \caption{Các nhóm test, tổng cộng 34 test đều đạt}
+    \label{tab:tests}
+\end{table}
+
+Ngoài ra, script \texttt{scripts/smoke.sh} kiểm tra nhanh 10 trường hợp trên một instance đang chạy, dùng được cho cả container local lẫn service đã triển khai:
+
+\begin{lstlisting}[language=bash]
+bash scripts/smoke.sh http://localhost:8080
+\end{lstlisting}
+
+\subsection{Đóng gói bằng Docker}
+
+\subsubsection{Dockerfile}
+
+Image được build theo kiểu multi-stage \cite{docker-multistage} gồm ba stage:
+
+\begin{lstlisting}
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:dc26ae92...
+
+FROM ${NODE_IMAGE} AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+FROM deps AS test
+COPY src/ src/
+COPY test/ test/
+RUN npm test
+
+FROM ${NODE_IMAGE} AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json ./
+COPY --from=test /app/src ./src
+USER 1000:1000
+EXPOSE 8080
+ENTRYPOINT ["node", "src/server.js"]
+\end{lstlisting}
+
+\begin{itemize}
+    \item \textbf{\texttt{deps}}: cài dependency đúng phiên bản trong lockfile bằng \texttt{npm ci}. File khai báo dependency được copy trước source, nên Docker tái sử dụng được cache khi chỉ sửa code.
+    \item \textbf{\texttt{test}}: chạy \texttt{npm test}. Stage cuối copy source từ stage này, vì vậy nếu có test thất bại thì không build ra được image.
+    \item \textbf{\texttt{runtime}}: chỉ chứa Node.js, dependency, \texttt{package.json} và thư mục \texttt{src/}; không có test.
+\end{itemize}
+
+Một số lựa chọn khác:
+
+\begin{itemize}
+    \item Base image được cố định theo digest (viết rút gọn ở trên) để các lần build dùng đúng cùng một nền.
+    \item Container chạy bằng user không phải root (UID 1000). UID được ghi dạng số để Kubernetes kiểm tra được \texttt{runAsNonRoot}.
+    \item \texttt{ENTRYPOINT} viết theo exec form, nên tiến trình Node.js nhận trực tiếp \texttt{SIGTERM}.
+    \item File \texttt{.dockerignore} loại thư mục Git, \texttt{node\_modules}, file \texttt{.env}, credential và ghi chú cá nhân khỏi build context.
+\end{itemize}
+
+\subsubsection{Build, chạy và đánh phiên bản}
+
+Image được build cho kiến trúc \texttt{linux/amd64}, trùng với kiến trúc x86 của worker node t3.small trên EKS:
+
+\begin{lstlisting}[language=bash]
+docker build --platform linux/amd64 -t shipquote:1.0.0 .
+docker run --rm -p 8080:8080 shipquote:1.0.0
+\end{lstlisting}
+
+Phiên bản ứng dụng được đọc từ \texttt{package.json} nằm trong image, nên trường \texttt{app\_version} phản ánh đúng bản đang chạy. Để chuẩn bị bản 1.1.0 phục vụ rolling update và rollback, ta tăng version rồi build thành một tag mới, không ghi đè tag cũ:
+
+\begin{lstlisting}[language=bash]
+npm version minor --no-git-tag-version
+docker build --platform linux/amd64 -t shipquote:1.1.0 .
+\end{lstlisting}
+
+\subsection{Kết quả kiểm chứng}
+
+Các kiểm tra được thực hiện ngày 09/12/2026 trên máy macOS arm64, Node.js 24.22.2 và Docker 29.8.2 (OrbStack). Image \texttt{linux/amd64} phiên bản 1.0.0 chạy qua giả lập.
+
+\begin{table}[H]
+    \centering
+    \begin{tabularx}{\linewidth}{|>{\raggedright\arraybackslash}p{6.2cm}|X|}
+        \hline
+        \textbf{Kiểm tra}                               & \textbf{Kết quả}                                          \\
+        \hline
+        \texttt{npm test}                               & 34/34 test đạt                                            \\
+        \hline
+        Build khi cố ý thêm một test lỗi                & Build thất bại, không tạo image                           \\
+        \hline
+        Smoke test trên container                       & 10/10 trường hợp đạt                                      \\
+        \hline
+        User trong container                            & \texttt{uid=1000(node)}                                   \\
+        \hline
+        Đặt \texttt{BASE\_FEE\_VND=15000}               & Ví dụ chuẩn trả về 49000 VND                              \\
+        \hline
+        Đặt \texttt{PER\_KM\_VND=abc}                   & Thoát với mã 1, báo đúng tên biến                         \\
+        \hline
+        File cờ unready, unhealthy                      & Đúng như Bảng \ref{tab:flags}; restart thì phục hồi       \\
+        \hline
+        \texttt{docker stop}                            & Dừng gần như tức thì (dưới 1 giây), exit code 0           \\
+        \hline
+        \texttt{SIGTERM} khi đang có request dở (*)     & Request vẫn nhận \texttt{200}, kết nối mới bị từ chối     \\
+        \hline
+        Kết nối treo khi tắt (*)                        & Đóng cưỡng bức sau 25 giây, exit code 1                   \\
+        \hline
+        Kích thước image                                & Khoảng 82 MB dạng nén, 333 MB trên đĩa                    \\
+        \hline
+    \end{tabularx}
+    \caption{Kết quả kiểm chứng ứng dụng. (*): chạy trực tiếp bằng Node.js, ngoài container}
+    \label{tab:results}
+\end{table}
