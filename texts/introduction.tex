@@ -11,13 +11,13 @@
 
 % \begin{lstlisting}[language=Python, caption=Python example]
 % import numpy as np
-    
+
 % def incmatrix(genl1,genl2):
 %     m = len(genl1)
 %     n = len(genl2)
 %     M = None #to become the incidence matrix
 %     VT = np.zeros((n*m,1), int)  #dummy variable
-    
+
 %     #compute the bitwise xor matrix
 %     M1 = bitxormatrix(genl1)
 %     M2 = np.triu(bitxormatrix(genl2),1) 
@@ -30,13 +30,26 @@
 %                 VT[(i)*n + c[k]] = 1;
 %                 VT[(j)*n + r[k]] = 1;
 %                 VT[(j)*n + c[k]] = 1;
-                
+
 %                 if M is None:
 %                     M = np.copy(VT)
 %                 else:
 %                     M = np.concatenate((M, VT), 1)
-                
+
 %                 VT = np.zeros((n*m,1), int)
-    
+
 %     return M
 % \end{lstlisting}
+
+Trong kiến trúc phát triển phần mềm hiện đại, các dịch vụ backend đang dịch chuyển mạnh mẽ từ mô hình nguyên khối (monolithic) sang kiến trúc phân tán, đóng gói bằng container và thiết kế theo nguyên lý phi trạng thái (stateless) nhằm đáp ứng yêu cầu mở rộng linh hoạt theo chiều ngang, tối ưu tài nguyên và nâng cao tính sẵn sàng của hệ thống. Cùng với sự phổ biến của Docker, Kubernetes (K8s) đã trở thành tiêu chuẩn công nghiệp trong việc tự động hóa triển khai, điều phối và phục hồi các ứng dụng container.
+
+Tuy nhiên, việc tự thiết lập, vận hành và bảo trì một cụm Kubernetes hoàn chỉnh từ đầu đòi hỏi nhiều nguồn lực kỹ thuật, đặc biệt ở lớp điều khiển (Control Plane) như quản lý tính sẵn sàng cao cho kube-apiserver, cơ sở dữ liệu phân tán etcd hay cập nhật bảo mật định kỳ. Để giải quyết bài toán này, các nền tảng đám mây cung cấp dịch vụ Kubernetes được quản lý toàn phần (Managed Kubernetes), tiêu biểu là Amazon Elastic Kubernetes Service (EKS) của Amazon Web Services (AWS). Amazon EKS đảm nhận toàn bộ việc vận hành và sao lưu lớp Control Plane trên nhiều vùng sẵn sàng, cho phép kỹ sư tập trung vào thiết kế ứng dụng, khai báo tài nguyên theo hướng Infrastructure as Code (IaC) và quản lý lớp nút thực thi (Worker Nodes). Xuất phát từ thực tiễn đó, nhóm thực hiện đề tài "Deploy backend service bằng AWS Elastic Kubernetes Service (EKS)" nhằm nắm vững quy trình từ xây dựng dịch vụ chuẩn Cloud-Native đến đóng gói và vận hành thực tế trên hạ tầng đám mây.
+
+Đề tài hướng đến bốn mục tiêu trọng tâm sau:
+\begin{enumerate}
+    \item    Nghiên cứu cơ sở lý thuyết: Hệ thống hóa kiến thức về công nghệ container (Docker), kiến trúc ứng dụng stateless, các thành phần cốt lõi của Kubernetes và hệ sinh thái dịch vụ liên quan trên AWS (EKS, ECR, EC2, VPC, Security Group, IAM)
+    \item  Xây dựng và đóng gói backend service: Thiết kế và hiện thực ShipQuote — một REST API tính phí vận chuyển theo khối lượng và quãng đường bằng Node.js 24 LTS và Express 5.3.0, tuân thủ nguyên lý stateless (không dùng cơ sở dữ liệu hay lưu trữ session), hỗ trợ cấu hình qua biến môi trường, ghi log định dạng JSON, kiểm tra sức khỏe (health checks), tắt tiến trình an toàn (graceful shutdown), kiểm thử tự động và đóng gói tối ưu bằng Docker multi-stage build
+    \item  Khai báo hạ tầng theo phương pháp Declarative: Xây dựng bộ tệp cấu hình YAML (Namespace, ConfigMap, Deployment, Service) để quản lý vòng đời ứng dụng trên Kubernetes nhất quán và dễ theo dõi phiên bản
+    \item   Triển khai và kiểm chứng trên Amazon EKS: Đưa Docker image lên kho lưu trữ riêng tư Amazon ECR, khởi tạo cụm EKS bằng công cụ dòng lệnh eksctl với Worker Node EC2 t3.small, cấu hình quy tắc tường lửa Security Group và kiểm chứng khả năng tiếp nhận lưu lượng thực tế từ Internet
+          .
+\end{enumerate}
