@@ -1,4 +1,117 @@
 \section{Cơ sở lý thuyết}
 
-Thi viết nhé
+\subsection{Công nghệ Container và kiến trúc ứng dụng Stateless}
 
+\noindent\textbf{Công nghệ Container và Docker}
+
+\textbf{Container} là một đơn vị phần mềm tiêu chuẩn đóng gói mã nguồn cùng toàn bộ các thư viện và phần phụ thuộc (dependencies) cần thiết để ứng dụng có thể vận hành nhất quán trên nhiều môi trường tính toán khác nhau. Khác với máy ảo truyền thống (Virtual Machine) phải ảo hóa toàn bộ phần cứng và chạy một hệ điều hành khách (Guest OS) riêng biệt, container chia sẻ trực tiếp nhân (kernel) của hệ điều hành máy chủ (Host OS) và cô lập tiến trình thông qua các cơ chế như {namespaces} và {cgroups}. Nhờ đó, container có kích thước gọn nhẹ, thời gian khởi động tính bằng giây và tối ưu hóa hiệu suất sử dụng tài nguyên.
+
+\textbf{Docker} là nền tảng phổ biến nhất để xây dựng, đóng gói và vận hành container thông qua các thành phần chính:
+\begin{itemize}
+    \item \textbf{Dockerfile:} Tệp văn bản chứa tập hợp các chỉ thị tuần tự để tự động hóa quá trình đóng gói ứng dụng. Kỹ thuật {multi-stage build} (xây dựng đa giai đoạn) cho phép tách biệt môi trường biên dịch/kiểm thử khỏi môi trường thực thi (runtime), giúp giảm đáng kể kích thước image và hạn chế bề mặt tấn công bảo mật.
+    \item \textbf{Docker Image:} Khuôn mẫu chỉ đọc (read-only) và bất biến (immutable) chứa hệ thống tệp tin và cấu hình khởi chạy ứng dụng.
+    \item \textbf{Container Registry:} Kho lưu trữ tập trung dùng để quản lý, đánh phiên bản (tag) và phân phối các Docker image (ví dụ: Docker Hub, Amazon ECR).
+\end{itemize}
+
+\noindent\textbf{Nguyên lý thiết kế ứng dụng Stateless}
+
+Trong kiến trúc hệ thống phân tán và điện toán đám mây, dịch vụ backend thường được thiết kế theo hướng \textbf{stateless} (phi trạng thái). Một ứng dụng stateless không lưu trữ dữ liệu phiên làm việc (session) hay trạng thái nghiệp vụ cục bộ trong bộ nhớ hoặc hệ thống tệp của từng tiến trình xử lý; mọi thông tin cần thiết để xử lý đều được đính kèm trong từng yêu cầu (request) từ phía client.
+
+Kết hợp với các nguyên lý của \textbf{Twelve-Factor App}, ứng dụng backend hiện đại tách biệt hoàn toàn cấu hình (như thông số nghiệp vụ, cổng kết nối, mức độ ghi log) khỏi mã nguồn bằng cách đọc qua \textbf{biến môi trường} (environment variables), xuất nhật ký hoạt động (logs) ra luồng chuẩn (\texttt{stdout}/\texttt{stderr}), và hỗ trợ tắt tiến trình an toàn (\textbf{Graceful Shutdown}) khi nhận tín hiệu dừng từ hệ điều hành. Thiết kế này cho phép hệ thống dễ dàng mở rộng theo chiều ngang (horizontal scaling) bằng cách tăng giảm số lượng bản sao (replica) hoặc thay thế các container gặp sự cố mà không làm gián đoạn tính toàn vẹn dữ liệu.
+
+\subsection{Kiến trúc và các thành phần cốt lõi của Kubernetes}
+
+\noindent\textbf{Tổng quan và kiến trúc Cluster}
+
+\textbf{Kubernetes (K8s)} là một hệ thống mã nguồn mở dùng để tự động hóa việc triển khai, mở rộng và điều phối (orchestration) các ứng dụng đóng gói trong container. Một cụm (cluster) Kubernetes được tổ chức theo mô hình phân tán gồm hai lớp thành phần chính:
+\begin{itemize}
+    \item \textbf{Control Plane (Lớp điều khiển):} Chịu trách nhiệm quản lý trạng thái toàn cục và đưa ra các quyết định điều phối cho toàn cluster:
+          \begin{itemize}
+              \item \texttt{kube-apiserver}: Cổng giao tiếp trung tâm tiếp nhận và xác thực mọi yêu cầu thao tác tài nguyên (từ công cụ CLI \texttt{kubectl} hoặc các thành phần nội bộ) thông qua REST API.
+              \item \texttt{etcd}: Cơ sở dữ liệu phân tán dạng key-value có tính nhất quán cao, lưu trữ toàn bộ cấu hình và trạng thái hiện tại của cluster.
+              \item \texttt{kube-scheduler}: Theo dõi các Pod mới được khởi tạo chưa gắn với máy chủ nào và lựa chọn Worker Node phù hợp nhất dựa trên yêu cầu tài nguyên và các ràng buộc lập lịch.
+              \item \texttt{kube-controller-manager}: Vận hành các vòng lặp điều khiển (control loops) liên tục giám sát và điều chỉnh trạng thái thực tế của cluster tiến về trạng thái mong muốn đã khai báo.
+          \end{itemize}
+    \item \textbf{Worker Node (Nút thực thi):} Các máy chủ vật lý hoặc máy ảo trực tiếp vận hành các container ứng dụng:
+          \begin{itemize}
+              \item \texttt{kubelet}: Tiến trình tác nhân (agent) chạy trên mỗi Node, giao tiếp với \texttt{kube-apiserver} để đảm bảo các container trong Pod luôn hoạt động khỏe mạnh theo đúng đặc tả.
+              \item \texttt{kube-proxy}: Duy trì các quy tắc mạng trên Node, thực hiện định tuyến và chuyển tiếp lưu lượng mạng đến các Pod.
+              \item \textbf{Container Runtime:} Phần mềm chịu trách nhiệm tải image và thực thi container (ví dụ: \texttt{containerd}, \texttt{CRI-O}).
+          \end{itemize}
+\end{itemize}
+
+\noindent\textbf{Các đối tượng tài nguyên (Kubernetes Objects) cơ bản}
+
+\begin{itemize}
+    \item \textbf{Namespace:} Cơ chế phân chia một cluster vật lý thành nhiều không gian tên logic độc lập. Namespace giúp cô lập phạm vi tài nguyên, tránh xung đột tên gọi và thuận tiện cho việc quản lý các ứng dụng hoặc môi trường khác nhau trên cùng một cụm.
+    \item \textbf{Pod:} Đơn vị triển khai nhỏ nhất trong Kubernetes, bao bọc một hoặc một nhóm nhỏ container có liên kết chặt chẽ. Các container trong cùng một Pod chia sẻ chung không gian mạng (cùng địa chỉ IP nội bộ và không gian cổng) cũng như vùng lưu trữ dùng chung. Địa chỉ IP của Pod mang tính tạm thời ({ephemeral})   khi một Pod bị hủy và thay thế, Pod mới sẽ được cấp một địa chỉ IP khác.
+    \item \textbf{ConfigMap:} Đối tượng lưu trữ dữ liệu cấu hình không nhạy cảm dưới dạng các cặp {key--value}. ConfigMap giúp tách rời tham số cấu hình khỏi container image và cung cấp cho Pod dưới dạng biến môi trường hoặc tệp cấu hình gắn vào thư mục.
+    \item \textbf{Deployment:} Tài nguyên quản lý vòng đời cho các ứng dụng stateless thông qua cơ chế quản lý {ReplicaSet}. Deployment đảm bảo số lượng Pod đang chạy luôn duy trì đúng mức \texttt{replicas} đã khai báo, tự động tạo Pod mới thay thế khi có Pod gặp lỗi ({self-healing}), đồng thời hỗ trợ cập nhật phiên bản mới không gây gián đoạn dịch vụ ({Rolling Update}) và quay lui về phiên bản ổn định trước đó ({Rollback}).
+    \item \textbf{Service:} Lớp trừu tượng định nghĩa một điểm truy cập mạng ổn định (địa chỉ IP cố định và tên miền DNS nội bộ) cho một nhóm Pod động được xác định thông qua nhãn ({label selector}), kèm theo cơ chế cân bằng tải lưu lượng giữa các Pod. Các loại Service phổ biến được trình bày trong Bảng~\ref{tab:k8s-services}.
+\end{itemize}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{|p{2.6cm}|p{3.6cm}|p{7.8cm}|}
+        \hline
+        \textbf{Loại Service} & \textbf{Phạm vi truy cập}                     & \textbf{Cơ chế hoạt động}                                                                                                                                    \\
+        \hline
+        \textbf{ClusterIP}    & Chỉ nội bộ bên trong cluster                  & Cấp một địa chỉ IP nội bộ cho Service (chế độ mặc định), phục vụ giao tiếp giữa các microservice trong cụm.                                                  \\
+        \hline
+        \textbf{NodePort}     & Từ bên ngoài thông qua IP của Node            & Mở một cổng tĩnh (mặc định trong dải \texttt{30000--32767}) trên tất cả các Worker Node và chuyển tiếp lưu lượng từ cổng đó vào \texttt{targetPort} của Pod. \\
+        \hline
+        \textbf{LoadBalancer} & Từ Internet thông qua bộ cân bằng tải đám mây & Tự động tích hợp với dịch vụ Load Balancer của nhà cung cấp hạ tầng đám mây (như AWS ELB) để cấp phát địa chỉ truy cập công cộng.                            \\
+        \hline
+    \end{tabular}
+    \caption{Các loại Service phổ biến trong Kubernetes}
+    \label{tab:k8s-services}
+\end{table}
+
+\noindent\textbf{Quản lý sức khỏe, tài nguyên và vòng đời Pod}
+
+\begin{itemize}
+    \item \textbf{Health Probes (Cơ chế kiểm tra sức khỏe):} Kubernetes sử dụng các đầu dò định kỳ do \texttt{kubelet} thực hiện để đánh giá tình trạng của container, gồm hai loại chính được so sánh tại Bảng~\ref{tab:k8s-probes}.
+    \item \textbf{Quản lý tài nguyên tính toán (\texttt{requests} và \texttt{limits}):} Mỗi container có thể khai báo mức tài nguyên tối thiểu được đảm bảo (\texttt{requests}) để Scheduler làm căn cứ chọn Node đủ năng lực, và ngưỡng sử dụng tối đa (\texttt{limits}) nhằm ngăn một container chiếm dụng quá mức CPU (tính theo đơn vị {millicpu}, với $1000\mathrm{m} = 1\mathrm{ vCPU}$) hoặc bộ nhớ RAM (tính theo {Mebibyte}   \texttt{Mi} hoặc {Gibibyte}   \texttt{Gi}) làm ảnh hưởng đến các Pod khác.
+    \item \textbf{Graceful Shutdown (Tắt tiến trình an toàn):} Khi thực hiện thu hồi Pod (do giảm quy mô hoặc cập nhật phiên bản), Kubernetes đồng thời gỡ Pod khỏi Service và gửi tín hiệu \texttt{SIGTERM} tới tiến trình chính bên trong container. Hệ thống sẽ chờ trong khoảng thời gian \texttt{terminationGracePeriodSeconds} (mặc định là 30 giây) để ứng dụng hoàn tất các yêu cầu đang xử lý dở dang trước khi buộc dừng tiến trình bằng tín hiệu \texttt{SIGKILL}.
+\end{itemize}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{|p{3.0cm}|p{5.2cm}|p{5.8cm}|}
+        \hline
+        \textbf{Loại Probe}      & \textbf{Mục đích}                                                                                 & \textbf{Hành động khi kiểm tra thất bại}                                                                                    \\
+        \hline
+        \textbf{Liveness Probe}  & Xác định tiến trình ứng dụng còn hoạt động bình thường hay đã rơi vào trạng thái treo (deadlock). & \texttt{kubelet} tiêu hủy container hiện tại và khởi động lại container mới theo chính sách \texttt{restartPolicy}.         \\
+        \hline
+        \textbf{Readiness Probe} & Xác định ứng dụng đã khởi tạo xong và sẵn sàng tiếp nhận lưu lượng mạng hay chưa.                 & Loại bỏ địa chỉ IP của Pod khỏi danh sách định tuyến của Service để ngừng gửi request mới cho đến khi Pod sẵn sàng trở lại. \\
+        \hline
+    \end{tabular}
+    \caption{So sánh Liveness Probe và Readiness Probe}
+    \label{tab:k8s-probes}
+\end{table}
+
+\noindent\textbf{Phương thức quản lý Declarative và Infrastructure as Code (IaC)}
+
+Kubernetes hỗ trợ hai phương thức thao tác chính là {Imperative} (chạy các câu lệnh trực tiếp để thay đổi trạng thái) và {Declarative} (khai báo trạng thái mong muốn của tài nguyên trong các tệp đặc tả định dạng YAML/JSON, sau đó áp dụng bằng lệnh \texttt{kubectl apply}). Phương pháp \textbf{Declarative} tuân thủ nguyên lý \textbf{Infrastructure as Code (IaC)}, giúp toàn bộ cấu hình hạ tầng có thể được lưu trữ, theo dõi lịch sử thay đổi qua hệ thống quản lý phiên bản (Git) và tái triển khai nhất quán trên nhiều môi trường.
+
+\subsection{Nền tảng Amazon Web Services và dịch vụ Amazon EKS}
+
+\noindent\textbf{Amazon Elastic Kubernetes Service (EKS)}
+
+\textbf{Amazon EKS} là dịch vụ điều phối Kubernetes được quản lý toàn phần ({Managed Kubernetes Service}) do Amazon Web Services (AWS) cung cấp. Trong mô hình chia sẻ trách nhiệm của EKS:
+\begin{itemize}
+    \item \textbf{AWS quản lý lớp Control Plane:} Tự động triển khai, mở rộng và sao lưu các thành phần \texttt{kube-apiserver}, \texttt{etcd}, \texttt{kube-scheduler} và \texttt{kube-controller-manager} trên nhiều vùng sẵn sàng ({Availability Zones}), đảm bảo tính sẵn sàng cao (High Availability), tự động vá lỗi bảo mật và nâng cấp phiên bản Kubernetes.
+    \item \textbf{Người dùng quản lý lớp dữ liệu (Data Plane) và ứng dụng:} Cấu hình các nhóm nút thực thi ({Worker Nodes} thông qua Amazon EC2 Managed Node Groups hoặc môi trường serverless AWS Fargate) và triển khai các tài nguyên ứng dụng bằng Kubernetes manifest.
+\end{itemize}
+
+\noindent\textbf{Amazon Elastic Container Registry (ECR)}
+
+\textbf{Amazon ECR} là dịch vụ lưu trữ container image được quản lý trên AWS, tương thích hoàn toàn với chuẩn Docker và Open Container Initiative (OCI). Việc sử dụng kho lưu trữ riêng tư (private repository) trên ECR trong hệ sinh thái AWS mang lại độ trễ thấp khi tải image về Worker Node, hỗ trợ quét lỗ hổng bảo mật tự động và tích hợp trực tiếp với cơ chế phân quyền IAM để kiểm soát quyền đẩy ({push}) và kéo ({pull}) image mà không cần quản lý mật khẩu thủ công.
+
+\noindent\textbf{Các thành phần hạ tầng bổ trợ trên AWS}
+
+\begin{itemize}
+    \item \textbf{Amazon EC2 (Elastic Compute Cloud):} Dịch vụ cung cấp năng lực tính toán dưới dạng các máy chủ ảo (instance) có cấu hình CPU, bộ nhớ và lưu trữ linh hoạt. Trong cụm EKS, các EC2 instance đóng vai trò là các Worker Node trực tiếp vận hành các Pod.
+    \item \textbf{Amazon VPC và Security Group:} \textbf{Amazon VPC} (Virtual Private Cloud) thiết lập một mạng riêng ảo cô lập về mặt logic để chứa toàn bộ hạ tầng của cụm EKS. Bên trong VPC, \textbf{Security Group} hoạt động như một tường lửa ảo ở mức độ instance, kiểm soát chặt chẽ lưu lượng mạng đi vào ({Inbound rules}) và đi ra ({Outbound rules}) dựa trên giao thức, cổng kết nối (port) và dải địa chỉ IP nguồn/đích.
+    \item \textbf{AWS IAM và công cụ dòng lệnh \texttt{eksctl}:} \textbf{AWS IAM} (Identity and Access Management) quản lý danh tính và phân quyền truy cập tài nguyên an toàn giữa người quản trị, EKS Control Plane và các EC2 Worker Node. Để đơn giản hóa quá trình khởi tạo cụm, công cụ CLI chính thức \texttt{eksctl} được sử dụng để tự động hóa việc cấp phát đồng bộ toàn bộ hạ tầng cần thiết (VPC, subnet, IAM role, EKS Control Plane và EC2 Node Group) thông qua dịch vụ \textbf{AWS CloudFormation}.
+\end{itemize}
