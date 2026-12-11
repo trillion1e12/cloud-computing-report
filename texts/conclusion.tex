@@ -1,1 +1,16 @@
 \section{Kết luận}
+
+Qua quá trình nghiên cứu và thực nghiệm, nhóm đã hoàn thành toàn bộ các mục tiêu đề ra và rút ra những kết quả cụ thể trên cả ba khía cạnh lý thuyết, phát triển ứng dụng và vận hành hạ tầng đám mây:
+
+\begin{itemize}
+    \item Về mặt lý thuyết: Nhóm đã hệ thống hóa kiến trúc phân tán của Kubernetes (giữa Control Plane và Worker Node), cơ chế quản lý vòng đời Pod thông qua Deployment và Service, các đầu dò sức khỏe (Liveness Probe, Readiness Probe), quy trình tắt tiến trình an toàn (SIGTERM) cũng như mô hình chia sẻ trách nhiệm của Amazon EKS trong hệ sinh thái AWS
+          .
+
+    \item  Về mặt xây dựng và đóng gói ứng dụng: Dịch vụ REST API ShipQuote được hiện thực hoàn chỉnh với Node.js 24 LTS và Express 5.3.0, vượt qua 34/34 kiểm thử đơn vị/tích hợp và 10/10 kịch bản smoke test
+          . Ứng dụng được đóng gói bằng Dockerfile multi-stage build cho kiến trúc linux/amd64 với kích thước gọn nhẹ (khoảng 82 MB dạng nén), vận hành dưới quyền người dùng không phải root (UID 1000), tách biệt hoàn toàn tham số cấu hình ra biến môi trường và xử lý graceful shutdown trong giới hạn 25 giây
+          .
+
+    \item Về mặt triển khai trên AWS EKS: Nhóm đã đẩy thành công image lên kho lưu trữ riêng tư Amazon ECR, sử dụng công cụ eksctl để tự động cấp phát cụm ht2-cluster cùng Worker Node EC2 t3.small, áp dụng đồng bộ các manifest Kubernetes (Namespace shipquote, ConfigMap, Deployment với 3 replicas và Service loại NodePort cổng 30001), cấu hình Inbound Rule trên Security Group và kiểm chứng giao tiếp thành công từ Internet vào endpoint của hệ thống
+          .
+\end{itemize}
+
